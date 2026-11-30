@@ -12,6 +12,7 @@ const pageMeta = (d) => ({
   title: d.title,
   url: d.url,
   status: d.status,
+  retries: d.retries,
   height: d.height,
   overflow: d.overflow,
   truncated: d.truncated,
@@ -81,6 +82,10 @@ export async function runComparison(job, { reportsDir, repoRoot, log }) {
       tick(`${width}px · capturing migrated`);
       // eslint-disable-next-line no-await-in-loop
       const m = await capturePage(browser, migrated, { ...captureOpts, width });
+      [['original', o], ['migrated', m]].forEach(([label, c]) => {
+        if (c.data.retries) log(`${width}px · ${label} page was busy, reloaded ${c.data.retries}×`);
+        if (c.data.status >= 400) log(`${width}px · ${label} page didn't load (${c.data.status} ${c.data.statusText}), not compared`);
+      });
       tick(`${width}px · comparing`);
       const diff = diffScreenshots(o.png, m.png, { threshold: options.pixelThreshold ?? 0.1 });
       const match = matchElements(o.data.elements, m.data.elements, { origHeight: o.data.height, migHeight: m.data.height });
@@ -101,7 +106,8 @@ export async function runComparison(job, { reportsDir, repoRoot, log }) {
         issues: analysis.issues,
         regions: diff.regions,
         shots,
-        anchors: thin(match.anchors), // matched content positions [orig y, migrated y], for section-aligned scrolling
+        // matched content positions [orig y, migrated y], for section-aligned scrolling
+        anchors: analysis.loadFailed ? [] : thin(match.anchors),
         page: { o: pageMeta(o.data), m: pageMeta(m.data) },
       });
       log(`${width}px · score ${analysis.score}, ${analysis.issues.length} issues`);

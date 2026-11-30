@@ -1,4 +1,5 @@
 import { collectMediaFromCssom, autoScroll } from './extract.js';
+import { gotoWithRetry } from './goto.js';
 
 const UNIT = { px: 1, em: 16, rem: 16 };
 
@@ -87,7 +88,11 @@ export async function detectBreakpoints(browser, url, { timeout = 60000 } = {}) 
     } catch (e) { /* body unavailable */ }
   });
   try {
-    await page.goto(url, { waitUntil: 'load', timeout });
+    const { response } = await gotoWithRetry(page, url, { timeout, onRetry: () => cssText.clear() });
+    // an error page's CSS says nothing about the site's breakpoints
+    if (response && response.status() >= 400) {
+      throw new Error(`the page answered ${response.status()} ${response.statusText()}`.trim());
+    }
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     await page.evaluate(autoScroll, { maxHeight: 8000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});

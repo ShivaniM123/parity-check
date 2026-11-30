@@ -3,6 +3,7 @@
  * Every issue carries a recommended CSS fix targeted at the migrated page.
  */
 
+import { STATUS_CODES } from 'node:http';
 import { textKey, dice } from './match.js';
 import { wordDiff } from './words.js';
 
@@ -127,9 +128,66 @@ function inkCoverage(img, r) {
   return ink / ((x1 - x0) * (y1 - y0));
 }
 
+// An error page (429 Too Many Requests, 404, 500…) instead of the real page: comparing it
+// only produces fake "Missing content" issues. Report one clear issue per page instead.
+const BUSY = new Set([429, 503]);
+function loadFailureResult({
+  width, orig, mig, diff,
+}) {
+  const failed = [['Original', orig], ['Migrated', mig]].filter(([, d]) => d.status >= 400);
+  const issues = failed.map(([label, d], n) => {
+    const answer = `${d.status} ${d.statusText || STATUS_CODES[d.status] || ''}`.trim();
+    const tries = d.retries ? ` after ${d.retries + 1} tries` : '';
+    return {
+      o: { rect: null, selector: null },
+      m: { rect: null, selector: null, rects: [] },
+      oRects: [],
+      category: 'page',
+      property: 'load',
+      severity: 'high',
+      title: `${label} page didn't load (${answer})`,
+      detail: `The server answered ${answer}${tries} instead of the page, so nothing was compared at this width.`,
+      ov: String(orig.status),
+      mv: String(mig.status),
+      fix: {
+        file: null,
+        selector: null,
+        decl: [],
+        note: BUSY.has(d.status)
+          ? 'The server was busy. Wait a minute or two, then re-run this page.'
+          : 'Check that the URL is right and the page is published, then re-run this page.',
+      },
+      count: 1,
+      id: `${width}-${n + 1}`,
+      n: n + 1,
+      width,
+    };
+  });
+  return {
+    issues,
+    score: 0,
+    stats: {
+      matched: 0,
+      missing: 0,
+      extra: 0,
+      matchRate: 0,
+      similarity: diff.similarity,
+      high: issues.length,
+      medium: 0,
+      low: 0,
+    },
+    loadFailed: true,
+  };
+}
+
 export function analyzeWidth({
   width, orig, mig, match, diff,
 }) {
+  if (orig.status >= 400 || mig.status >= 400) {
+    return loadFailureResult({
+      width, orig, mig, diff,
+    });
+  }
   const findings = [];
   const { isEds } = mig;
   const token = tokenFinder(mig.tokens);
