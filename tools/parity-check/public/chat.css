@@ -308,8 +308,12 @@ body.route-chat .nav-chat { display: none; }
 .mode-switch button { font-size: 12.5px; padding: 4px 12px; }
 .form-msg .page-list { min-height: 120px; resize: vertical; line-height: 1.6; white-space: pre; overflow-x: auto; }
 .form-msg .page-list.drop { border-color: var(--accent); outline: 3px solid var(--accent-soft); background: #fafbff; }
-.list-bar { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; font-weight: 400; }
-.list-bar .btn.link { padding: 0; font-size: 12.5px; }
+.list-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; font-weight: 400; }
+.list-bar .attach-btn { padding: 5px 12px; font-size: 12.5px; font-weight: 500; }
+.list-bar .attach-btn svg { width: 15px; height: 15px; color: var(--accent); }
+.list-bar .attach-btn:hover { border-color: var(--accent); filter: none; }
+.list-bar .attach-btn:focus { outline: 0; }
+.list-bar .attach-btn:focus-visible { outline: 3px solid var(--accent-soft); border-color: var(--accent); }
 .list-status { color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
 .list-status:empty { display: none; }
 .site-row[hidden] { display: none; }

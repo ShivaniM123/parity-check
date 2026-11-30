@@ -2,6 +2,7 @@ import {
   esc, api, hostOf, copy, scoreClass, testWidths, historyItems, loadReport, downloadReport, SEV_ORDER, CATEGORY_LABEL,
 } from './util.js';
 import { issueBody, mountWorkspace } from './visual.js';
+import { xlsxToText } from './xlsx.js';
 
 /*
  * Chat front end. Requests are understood by simple local rules (no AI
@@ -220,10 +221,10 @@ function formHtml(msg) {
   const ls = listStatusHtml(d);
   const pagesHtml = many ? `
     <div class="f"><span class="f-title">Pages <span class="muted">one per line: original URL, then migrated URL</span></span>
-      <textarea name="list" class="page-list" rows="6" spellcheck="false" data-mid="${id}" placeholder="https://www.example.com/about   https://main--site--org.aem.page/about&#10;https://www.example.com/contact   https://main--site--org.aem.page/contact&#10;&#10;Paste from a spreadsheet, or drop a CSV or text file here.">${esc(d.list)}</textarea>
+      <textarea name="list" class="page-list" rows="6" spellcheck="false" data-mid="${id}" placeholder="https://www.example.com/about   https://main--site--org.aem.page/about&#10;https://www.example.com/contact   https://main--site--org.aem.page/contact&#10;&#10;Paste from a spreadsheet, or drop an Excel, CSV or text file here.">${esc(d.list)}</textarea>
       <div class="list-bar">
-        <button type="button" class="btn link" data-action="form-attach" data-mid="${id}">Attach list (.csv, .txt)</button>
-        <input type="file" class="list-file" accept=".csv,.tsv,.txt,text/csv,text/plain" hidden data-mid="${id}">
+        <button type="button" class="btn ghost attach-btn" data-action="form-attach" data-mid="${id}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>Attach list (.xlsx, .csv, .txt)</button>
+        <input type="file" class="list-file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain" hidden data-mid="${id}">
         <span class="list-status" aria-live="polite">${ls.html}</span>
       </div></div>
     <label class="f site-row" ${ls.needSite ? '' : 'hidden'}><span class="lbl m">Migrated site</span>
@@ -1545,15 +1546,27 @@ export function mountChat(app, params) {
     save();
     if (name === 'list' || name === 'migratedSite') refreshListStatus(msg, card);
   });
-  // a CSV or text file, attached or dropped on the page list
+  // an Excel, CSV or text file, attached or dropped on the page list
   const readList = async (file, msg) => {
     if (!file || !msg) return;
-    if (/\.(xlsx?|numbers|ods)$/i.test(file.name)) {
-      msg.data.error = `${file.name} is a spreadsheet file. Save it as CSV (File › Export or Download › .csv), then attach that.`;
+    if (/\.(xls|xlsb|xlsm|numbers|ods)$/i.test(file.name)) {
+      msg.data.error = `${file.name} can't be read here. Save it as an Excel workbook (.xlsx) or CSV, then attach that.`;
       update(msg);
       return;
     }
-    const text = await file.text();
+    let text;
+    try {
+      text = /\.xlsx$/i.test(file.name) ? await xlsxToText(file) : await file.text();
+    } catch (err) {
+      msg.data.error = `Could not read ${file.name}: ${err.message}. Save it as CSV and attach that instead.`;
+      update(msg);
+      return;
+    }
+    if (!text.trim()) {
+      msg.data.error = `${file.name} has no rows to read.`;
+      update(msg);
+      return;
+    }
     const d = msg.data;
     d.list = `${String(d.list || '').trim() ? `${d.list.replace(/\s*$/, '')}\n` : ''}${text.trim()}\n`;
     d.error = '';

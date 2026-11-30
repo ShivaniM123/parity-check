@@ -9,7 +9,7 @@ Parity Check loads both pages in a headless browser at each breakpoint you choos
 ## Features
 
 **1. One page or several pages**
-* Compare a single original and migrated page, or a list of up to 100 pairs. Paste a list, paste two columns from a spreadsheet, or attach a CSV / TXT file. If you only have the original URLs, give the migrated site and each page gets the same path there, without `.html`.
+* Compare a single original and migrated page, or a list of up to 100 pairs. Paste a list, paste two columns from a spreadsheet, or attach an Excel (.xlsx), CSV or TXT file. If you only have the original URLs, give the migrated site and each page gets the same path there, without `.html`.
 * A list runs 5 pages at a time, and a run can be stopped.
 
 **2. Site breakpoints**
