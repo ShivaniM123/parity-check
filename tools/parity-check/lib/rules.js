@@ -600,6 +600,71 @@ export function analyzeWidth({
     }
   });
 
+  // ---------- content order ----------
+  // Content found on both pages but in another order: an image above "Coach and Mother…"
+  // on the original and below it on the migrated page (the original shows a different copy
+  // of the image at this width). Matching by content finds both, so nothing is missing;
+  // the order itself is the difference. Side-by-side vs stacked is layout, not order: only
+  // elements fully above/below each other on both pages count.
+  const orderPairs = match.matched.filter((p) => p.o.visible && p.m.visible && !p.o.embed && !p.m.embed
+    && !p.o.fixed && !p.m.fixed && p.o.region === 'main' && p.m.region === 'main');
+  const inPlace = orderPairs.filter((p) => p.inOrder);
+  const isBelow = (a, b) => a.y >= b.y + b.h - 2;
+  const nested = (p, q) => contains(p.o.rect, q.o.rect) || contains(q.o.rect, p.o.rect)
+    || contains(p.m.rect, q.m.rect) || contains(q.m.rect, p.m.rect);
+  // the in-order content a moved element jumped over: below it before, above it now (or the reverse)
+  const crossed = (p) => inPlace.filter((q) => !nested(p, q) && q.o.selector !== p.o.selector
+    && ((isBelow(q.o.rect, p.o.rect) && isBelow(p.m.rect, q.m.rect)) || (isBelow(p.o.rect, q.o.rect) && isBelow(q.m.rect, p.m.rect))));
+  const moved = orderPairs.filter((p) => !p.inOrder).map((p) => ({ p, over: crossed(p) })).filter((x) => x.over.length)
+    .sort((a, b) => a.p.o.rect.y - b.p.o.rect.y);
+  // consecutive moved elements (an image and its caption, a whole block) are one move
+  const moves = [];
+  moved.forEach((x) => {
+    const last = moves[moves.length - 1];
+    const prev = last?.items[last.items.length - 1].p.o.rect;
+    if (last && x.p.o.rect.y - (prev.y + prev.h) < 80
+      && !inPlace.some((q) => q.o.rect.y > prev.y + prev.h - 1 && q.o.rect.y + q.o.rect.h < x.p.o.rect.y + 1)) {
+      last.items.push(x);
+    } else moves.push({ items: [x] });
+  });
+  const leadOf = (els) => {
+    const img = els.length && els.every((e) => e.kind === 'image');
+    if (img) return els[0].alt ? `The image “${short(els[0].alt, 30)}”` : 'The image';
+    const e = els.find((x) => x.kind === 'heading') || els.find((x) => x.text) || els[0];
+    return `“${short(e.text, 40)}”`;
+  };
+  moves.forEach(({ items }) => {
+    const ps = items.map((x) => x.p);
+    // list items swapping with their siblings (random teasers, carousels) are not a move
+    const over = [...new Set(items.flatMap((x) => x.over))].filter((q) => !ps.some((p) => p.o.selector === q.o.selector));
+    if (!over.length) return;
+    const first = ps[0];
+    const nowBelow = isBelow(first.m.rect, over[0].m.rect);
+    // name what it moved past by its heading, the one nearest to it on the original
+    const byDistance = [...over].sort((a, b) => Math.abs(a.o.rect.y - first.o.rect.y) - Math.abs(b.o.rect.y - first.o.rect.y));
+    const pastHeading = byDistance.find((q) => q.o.kind === 'heading') || byDistance.find((q) => q.o.text) || byDistance[0];
+    const what = leadOf(ps.map((p) => p.m));
+    const past = leadOf([pastHeading.m]);
+    add({
+      o: { rect: unionRect(ps.map((p) => p.o.rect)), selector: first.o.selector, text: short(first.o.text) },
+      m: { rect: unionRect(ps.map((p) => p.m.rect)), selector: first.m.selector, text: short(first.m.text), block: first.m.block },
+      category: 'content',
+      property: 'order',
+      severity: 'medium',
+      groupBy: `order@${Math.round(first.o.rect.y)}`,
+      title: `Order changed: ${what} is ${nowBelow ? 'below' : 'above'} ${past}`,
+      detail: `On the original it is ${nowBelow ? 'above' : 'below'} ${past} at ${width}px.`,
+      ov: nowBelow ? 'above' : 'below',
+      mv: nowBelow ? 'below' : 'above',
+      fix: {
+        file: null,
+        selector: null,
+        decl: [],
+        note: 'Check the order of this content in the migrated page. The original may show a different copy of it at this width (one copy per breakpoint, the others hidden).',
+      },
+    });
+  });
+
   // ---------- vertical spacing between consecutive elements ----------
   const flow = geomPairs.filter(({ o, m, inOrder }) => inOrder && !o.fixed && !m.fixed && o.kind !== 'control');
   flow.forEach((b) => {
