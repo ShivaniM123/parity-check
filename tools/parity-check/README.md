@@ -10,7 +10,7 @@ Parity Check loads both pages in a headless browser at each breakpoint you choos
 
 **1. One page or several pages**
 * Compare a single original and migrated page, or a list of up to 100 pairs. Paste a list, paste two columns from a spreadsheet, or attach a CSV / TXT file. If you only have the original URLs, give the migrated site and each page gets the same path there, without `.html`.
-* Lists of more than 5 pages run 3 pages at a time, and a run can be stopped.
+* A list runs 5 pages at a time, and a run can be stopped.
 
 **2. Site breakpoints**
 * Breakpoints are added as chips: type a width, pick a common one, or detect them from the original page's CSS. Only the widths you choose are tested.
@@ -36,7 +36,7 @@ Parity Check loads both pages in a headless browser at each breakpoint you choos
 
 ```
 tools/parity-check/
-├── server.js            # Local web server: job queue (3 pages at a time for long lists), API, PDF export
+├── server.js            # Local web server: job queue (5 pages at a time for lists), API, PDF export
 ├── sites.json           # Saved breakpoints and ignored elements per site
 ├── package.json         # Dependencies: Playwright (browser), pixelmatch + pngjs (pixel diff)
 ├── lib/

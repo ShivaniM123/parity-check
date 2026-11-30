@@ -37,11 +37,10 @@ const jobs = new Map();
 
 /*
  * Job queue, in the order jobs were started. A job runs once fewer than its
- * `parallel` limit are running: 1 for a single comparison and small batches,
- * so they run alone; PARALLEL for big batches.
+ * `parallel` limit are running: 1 for a single comparison, so it runs alone;
+ * PARALLEL for a batch.
  */
-const PARALLEL = 3; // pages at a time in a batch of more than PARALLEL_FROM pages
-const PARALLEL_FROM = 5;
+const PARALLEL = 5; // pages at a time in a batch
 const waiting = [];
 let active = 0;
 
@@ -219,10 +218,9 @@ const FINAL = new Set(['done', 'error', 'cancelled']);
 const MAX_BATCH = 100;
 
 /**
- * Several page pairs at once: one job per pair. Big batches run PARALLEL pages
- * at a time (each page still captures its widths one by one, in its own
- * browser); small ones one after another. All pairs are checked first, so a
- * typo doesn't start half a batch.
+ * Several page pairs at once: one job per pair, PARALLEL pages at a time (each
+ * page still captures its widths one by one, in its own browser). All pairs
+ * are checked first, so a typo doesn't start half a batch.
  */
 function startBatch(body) {
   const pairs = Array.isArray(body.pairs) ? body.pairs : [];
@@ -233,7 +231,7 @@ function startBatch(body) {
       throw new Error(`Page ${i + 1}: both URLs must be valid http(s) URLs.`);
     }
   });
-  const parallel = pairs.length > PARALLEL_FROM ? PARALLEL : 1;
+  const parallel = Math.min(PARALLEL, pairs.length);
   return {
     parallel,
     jobs: pairs.map((p) => startJob({
