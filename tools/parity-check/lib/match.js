@@ -159,6 +159,50 @@ export function matchElements(orig, mig, { origHeight, migHeight }) {
   ymap = buildYMap(anchors, ratio);
   local = buildLocalMap(anchors, ymap);
 
+  // text split or merged differently ("a<br>b" in one paragraph on one page,
+  // two paragraphs on the other). A run of consecutive unmatched elements whose joined
+  // text equals one unmatched element on the other page is the same content.
+  const split = new Set(); // orig.i matched as part of a split/merged run
+  const matchSplits = () => {
+    const runs = (list, isFree) => {
+      const free = list.filter((e) => e.visible && isFree(e) && textKey(e.text)).sort((p, q) => p.rect.y - q.rect.y || p.rect.x - q.rect.x);
+      const out = [];
+      for (let a = 0; a < free.length; a += 1) {
+        let joined = '';
+        for (let b = a; b < Math.min(free.length, a + 6); b += 1) {
+          if (b > a && (free[b].region !== free[a].region || free[b].rect.y - (free[b - 1].rect.y + free[b - 1].rect.h) > 60)) break;
+          joined = `${joined} ${textKey(free[b].text)}`.trim();
+          if (b > a) out.push({ items: free.slice(a, b + 1), key: joined });
+        }
+      }
+      return out;
+    };
+    const sameText = (k, mk) => k === mk || (k.length >= 12 && Math.abs(k.length - mk.length) <= Math.max(k.length, mk.length) * 0.15 && dice(k, mk) >= 0.9);
+    // several original elements -> one migrated element
+    runs(oText, (o) => !pairs.has(o.i)).forEach(({ items, key }) => {
+      if (items.some((o) => pairs.has(o.i))) return;
+      const m = mText.find((x) => !used.has(x.i) && x.visible && sameText(key, textKey(x.text)));
+      if (!m) return;
+      items.forEach((o) => { pairs.set(o.i, m); split.add(o.i); });
+      used.add(m.i);
+    });
+    // one original element -> several migrated elements
+    runs(mText, (m) => !used.has(m.i)).forEach(({ items, key }) => {
+      if (items.some((m) => used.has(m.i))) return;
+      const o = oText.find((x) => !pairs.has(x.i) && x.visible && sameText(textKey(x.text), key));
+      if (!o) return;
+      pairs.set(o.i, items[0]);
+      split.add(o.i);
+      items.forEach((m) => used.add(m.i));
+    });
+  };
+
+  // pass 2b: split or merged text, before fuzzy matching. "Additional Resource:" and
+  // "Dr. Lauer co-hosts…" as two paragraphs on one page and one on the other would
+  // otherwise fuzzy-match the longer paragraph alone, and the leftover words get flagged
+  // as a wording change while the two pages read the same.
+  matchSplits();
+
   // pass 3: fuzzy text (copy edits, whitespace, truncated text)
   const freeM = mText.filter((m) => !used.has(m.i));
   oText.forEach((o) => {
@@ -295,41 +339,8 @@ export function matchElements(orig, mig, { origHeight, migHeight }) {
     });
   });
 
-  // pass 6: text split or merged differently ("a<br>b" in one paragraph on one page,
-  // two paragraphs on the other). A run of consecutive unmatched elements whose joined
-  // text equals one unmatched element on the other page is the same content.
-  const split = new Set(); // orig.i matched as part of a split/merged run
-  const runs = (list, isFree) => {
-    const free = list.filter((e) => e.visible && isFree(e) && textKey(e.text)).sort((p, q) => p.rect.y - q.rect.y || p.rect.x - q.rect.x);
-    const out = [];
-    for (let a = 0; a < free.length; a += 1) {
-      let joined = '';
-      for (let b = a; b < Math.min(free.length, a + 6); b += 1) {
-        if (b > a && (free[b].region !== free[a].region || free[b].rect.y - (free[b - 1].rect.y + free[b - 1].rect.h) > 60)) break;
-        joined = `${joined} ${textKey(free[b].text)}`.trim();
-        if (b > a) out.push({ items: free.slice(a, b + 1), key: joined });
-      }
-    }
-    return out;
-  };
-  const sameText = (k, mk) => k === mk || (k.length >= 12 && Math.abs(k.length - mk.length) <= Math.max(k.length, mk.length) * 0.15 && dice(k, mk) >= 0.9);
-  // several original elements -> one migrated element
-  runs(oText, (o) => !pairs.has(o.i)).forEach(({ items, key }) => {
-    if (items.some((o) => pairs.has(o.i))) return;
-    const m = mText.find((x) => !used.has(x.i) && x.visible && sameText(key, textKey(x.text)));
-    if (!m) return;
-    items.forEach((o) => { pairs.set(o.i, m); split.add(o.i); });
-    used.add(m.i);
-  });
-  // one original element -> several migrated elements
-  runs(mText, (m) => !used.has(m.i)).forEach(({ items, key }) => {
-    if (items.some((m) => used.has(m.i))) return;
-    const o = oText.find((x) => !pairs.has(x.i) && x.visible && sameText(textKey(x.text), key));
-    if (!o) return;
-    pairs.set(o.i, items[0]);
-    split.add(o.i);
-    items.forEach((m) => used.add(m.i));
-  });
+  // pass 6: split or merged text left after the fuzzy passes
+  matchSplits();
 
   absorbNested();
   // text that is part of a larger element on the other page is not missing: a tweet's

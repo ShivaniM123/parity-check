@@ -11,6 +11,7 @@ Parity Check loads both pages in a headless browser at each breakpoint you choos
 **1. One page or several pages**
 * Compare a single original and migrated page, or a list of up to 100 pairs. Paste a list, paste two columns from a spreadsheet, or attach an Excel (.xlsx), CSV or TXT file. If you only have the original URLs, give the migrated site and each page gets the same path there, without `.html`.
 * A list runs 3 pages at a time (more makes the preview host answer 429 Too Many Requests), and a run can be stopped.
+* A page that answers 429 or 503 (server busy) is reloaded up to 3 times. A page that still doesn't load (429, 404, 500…) gets one issue, "page didn't load", instead of being compared as an error page.
 
 **2. Site breakpoints**
 * Breakpoints are added as chips: type a width, pick a common one, or detect them from the original page's CSS. Only the widths you choose are tested.
@@ -42,6 +43,7 @@ tools/parity-check/
 ├── lib/
 │   ├── run.js           # Runs one comparison: every width, both pages, writes the report
 │   ├── capture.js       # Opens a page at one width: screenshot + element data
+│   ├── goto.js          # Page load that waits and reloads on 429/503 (server busy)
 │   ├── extract.js       # Reads elements, styles and media queries inside the page
 │   ├── breakpoints.js   # Detects breakpoints from the page's CSS
 │   ├── match.js         # Pairs original and migrated elements by content

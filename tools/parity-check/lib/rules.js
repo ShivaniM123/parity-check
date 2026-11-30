@@ -8,6 +8,8 @@ import { textKey, dice } from './match.js';
 import { wordDiff } from './words.js';
 
 const SEV = { high: 3, medium: 2, low: 1 };
+// the same alignment written differently (left-to-right pages)
+const ALIGN = { start: 'left', end: 'right', '-webkit-center': 'center' };
 
 export function parseColor(c) {
   const m = (c || '').match(/rgba?\(([^)]+)\)/);
@@ -206,7 +208,7 @@ export function analyzeWidth({
       'line-height': s.lineHeight ? pxv(s.lineHeight) : undefined,
       'letter-spacing': s.letterSpacing !== undefined ? pxv(s.letterSpacing) : undefined,
       'text-transform': s.textTransform,
-      'text-align': s.textAlign,
+      'text-align': ALIGN[s.textAlign] || s.textAlign,
       color: s.color ? toHex(s.color) : undefined,
       background: s.bg && s.bg !== 'image' ? toHex(s.bg) : s.bg,
       padding: s.pt !== undefined ? boxShorthand([s.pt, s.pr, s.pb, s.pl]) : undefined,
@@ -225,11 +227,32 @@ export function analyzeWidth({
   const visiblePairs = match.matched.filter(({ o, m }) => o.visible && m.visible && !o.embed && !m.embed);
   // icons paired by position (an <img> on one page, a CSS icon button on the other) are
   // the same control built differently: their font, colour and box styles don't compare
-  const stylePairs = visiblePairs.filter((p) => !p.icon);
+  // A short piece of text merged into a longer element on the other page (a bold
+  // "Additional Resource:" label that is now the start of the paragraph after it) is drawn
+  // in its own style; the merged element's styles are those of the rest of its text.
+  const minorPiece = ({ o, m, split }) => split && textKey(o.text).length < textKey(m.text).length * 0.5;
+  const stylePairs = visiblePairs.filter((p) => !p.icon && !minorPiece(p));
   // text split or merged differently (one paragraph vs two) has the same styles, but its
   // boxes differ in size by construction: leave it out of size, wrap and spacing checks
   const geomPairs = visiblePairs.filter((p) => !p.icon && !p.split);
   const textual = (e) => ['heading', 'text', 'action'].includes(e.kind);
+
+  // Visible migrated text paired with a hidden original element ("ZIP CODE" in a sign-up
+  // popup the original keeps hidden) that sits inside a run of extra migrated content (a
+  // newsletter form the original doesn't have) belongs to that new content: it is reported
+  // with it, not as "shows at this width but is hidden on the original".
+  const shownExtra = match.extra.filter((e) => e.visible);
+  const shownM = match.matched.filter((p) => p.o.visible && p.m.visible).map((p) => p.m);
+  const strictlyBetween = (a, b, list) => list.some((x) => x.rect.y >= a.rect.y + a.rect.h - 1 && x.rect.y + x.rect.h <= b.rect.y + 1);
+  const strayPairs = new Set(match.matched.filter(({ o, m }) => {
+    if (o.visible || !m.visible || o.embed || m.embed) return false;
+    const near = shownExtra.filter((e) => e.region === m.region);
+    const above = near.filter((e) => e.rect.y + e.rect.h <= m.rect.y + 2 && m.rect.y - (e.rect.y + e.rect.h) < 200)
+      .sort((p, q) => (q.rect.y + q.rect.h) - (p.rect.y + p.rect.h))[0];
+    const below = near.filter((e) => e.rect.y >= m.rect.y + m.rect.h - 2 && e.rect.y - (m.rect.y + m.rect.h) < 200)
+      .sort((p, q) => p.rect.y - q.rect.y)[0];
+    return above && below && !strictlyBetween(above, m, shownM) && !strictlyBetween(m, below, shownM);
+  }));
 
   // ---------- typography / colour / component styles ----------
   const fontGroups = new Map();
@@ -349,7 +372,7 @@ export function analyzeWidth({
           fix: { file, selector: m.selector, decl: [{ prop: 'text-transform', value: os.textTransform }] },
         });
       }
-      const al = (a) => ({ start: 'left', end: 'right', '-webkit-center': 'center' }[a] || a);
+      const al = (a) => ALIGN[a] || a;
       if (al(os.textAlign) !== al(ms.textAlign) && o.lines >= 1 && !['inline', 'inline-block', 'inline-flex'].includes(ms.display)) {
         add({
           ...base,
@@ -375,7 +398,8 @@ export function analyzeWidth({
           ov: toHex(os.color),
           mv: toHex(ms.color),
           swatch: [os.color, ms.color],
-          fix: { file, selector: m.selector, decl: [decl('color', toHex(os.color), 'color', os.color)] },
+          // an inline element (<strong>, <span>) that draws the text overrides the paragraph's colour
+          fix: { file, selector: ms.drawnSelector || m.selector, decl: [decl('color', toHex(os.color), 'color', os.color)] },
         });
       }
       if (o.kind === 'action' && os.textDecoration !== ms.textDecoration) {
@@ -546,7 +570,7 @@ export function analyzeWidth({
   });
 
   // ---------- visibility at this breakpoint ----------
-  match.matched.filter(({ o, m }) => !o.embed && !m.embed).forEach(({ o, m }) => {
+  match.matched.filter((p) => !p.o.embed && !p.m.embed && !strayPairs.has(p)).forEach(({ o, m }) => {
     if (o.visible && !m.visible) {
       add({
         o: ref(o),
@@ -769,13 +793,17 @@ export function analyzeWidth({
   }
 
   // ---------- missing / extra content ----------
-  const groupRegions = (els) => {
+  // Pieces close together are one region; so are pieces further apart (a form's labels with
+  // tall inputs between them) when no matched content sits between them on that page.
+  const groupRegions = (els, matchedOnPage) => {
     const top = els.filter((e) => !els.some((p) => contains(p.rect, e.rect)));
     const sorted = [...top].sort((p, q) => p.rect.y - q.rect.y);
     const groups = [];
+    const interrupted = (from, to) => matchedOnPage.some((x) => x.rect.y >= from - 1 && x.rect.y + x.rect.h <= to + 1);
     sorted.forEach((e) => {
       const g = groups[groups.length - 1];
-      if (g && g.region === e.region && e.rect.y - g.bottom < 80) {
+      const gap = e.rect.y - g?.bottom;
+      if (g && g.region === e.region && (gap < 80 || (gap < 400 && !interrupted(g.bottom, e.rect.y)))) {
         g.items.push(e);
         g.bottom = Math.max(g.bottom, e.rect.y + e.rect.h);
       } else groups.push({ region: e.region, items: [e], bottom: e.rect.y + e.rect.h });
@@ -786,9 +814,12 @@ export function analyzeWidth({
   const CONSENT = /requires[^.]{0,60}cookies|cookie (preferences|settings)|accept[^.]{0,30}cookies/i;
   const consentNotes = (mig.elements || []).filter((e) => e.visible && e.region === 'main' && CONSENT.test(e.text || ''));
   const consentIds = new Set(consentNotes.map((e) => e.i));
-  const missingGroups = groupRegions(match.missing.filter((e) => !e.embed && !iconOnly(e)).filter((e) => e.text || e.kind === 'image'));
-  const extraGroups = groupRegions(match.extra.filter((e) => !e.embed && !iconOnly(e) && !consentIds.has(e.i)
-    && !consentNotes.some((c) => contains(c.rect, e.rect))).filter((e) => (e.text && e.text.length > 2) || e.kind === 'image'));
+  const shownO = match.matched.filter((p) => p.o.visible && p.m.visible).map((p) => p.o);
+  const missingGroups = groupRegions(match.missing.filter((e) => !e.embed && !iconOnly(e)).filter((e) => e.text || e.kind === 'image'), shownO);
+  // form fields count too: a sign-up form is mostly inputs and checkboxes
+  const extraGroups = groupRegions([...match.extra, ...[...strayPairs].map((p) => p.m)]
+    .filter((e) => !e.embed && !iconOnly(e) && !consentIds.has(e.i) && !consentNotes.some((c) => contains(c.rect, e.rect)))
+    .filter((e) => (e.text && e.text.length > 2) || e.kind === 'image' || e.kind === 'control'), shownM);
   // same structure at the same spot but different text: dynamic/randomised content (feeds, search, carousels)
   const swapped = new Set();
   missingGroups.forEach((mg) => {
@@ -863,13 +894,19 @@ export function analyzeWidth({
   extraGroups.filter((g) => !swapped.has(g)).forEach((g) => {
     if (g.items.length === 1 && g.items[0].kind !== 'image' && g.items[0].text.length < 12) return;
     const rect = unionRect(g.items.map((e) => e.rect));
+    const heading = g.items.find((e) => e.kind === 'heading');
     add({
       o: { rect: null, selector: null },
       m: { rect, selector: g.items[0].selector, text: short(g.items[0].text), block: g.items[0].block },
       category: 'content',
       property: 'extra',
-      severity: 'low',
-      title: `Extra content on migrated page (${g.items.length} element${g.items.length > 1 ? 's' : ''})`,
+      severity: heading || g.items.length >= 3 ? 'medium' : 'low',
+      // each extra region is its own issue: two new sections that both start with an <h2>
+      // are not "the same issue twice"
+      groupBy: `extra@${Math.round(rect.y)}`,
+      title: heading
+        ? `Extra section “${short(heading.text, 40)}” on migrated page`
+        : `Extra content on migrated page (${g.items.length} element${g.items.length > 1 ? 's' : ''})`,
       detail: `${g.items.filter((e) => e.text).slice(0, 3).map((e) => `“${short(e.text, 40)}”`).join(', ')} is not on the original.`,
       ov: 'not present',
       mv: countOf(g.items.length),

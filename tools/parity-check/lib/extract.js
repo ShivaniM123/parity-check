@@ -274,6 +274,37 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
     return list;
   };
 
+  // The element the text is drawn with. Text inside <strong>, <em>, <span> or a link takes
+  // its colour and font from that inline element, not from the paragraph that owns it:
+  // <p class="quote-text"><strong>…</strong></p> can be white on the <p> and lime on screen.
+  // Returns the inline element holding most of the text (≥ 60%), else the element itself.
+  const isInline = (e) => ['inline', 'contents'].includes(getComputedStyle(e).display);
+  const drawnBy = (el) => {
+    const counts = new Map();
+    let total = 0;
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const len = n.nodeValue.trim().length;
+      const p = n.parentElement;
+      // eslint-disable-next-line no-continue
+      if (!len || !p || !p.getClientRects().length) continue;
+      // only text this element owns: nested blocks are compared as their own elements
+      let cur = p;
+      while (cur !== el && isInline(cur)) cur = cur.parentElement;
+      if (cur === el) {
+        total += len;
+        counts.set(p, (counts.get(p) || 0) + len);
+      }
+    }
+    let best = el;
+    let most = 0;
+    counts.forEach((len, p) => { if (len > most) { most = len; best = p; } });
+    return total && most >= total * 0.6 ? best : el;
+  };
+  // the colour on screen: -webkit-text-fill-color wins over color unless it is transparent
+  // (gradient text drawn with background-clip)
+  const inkOf = (ts) => (ts.webkitTextFillColor && !isTransparent(ts.webkitTextFillColor) ? ts.webkitTextFillColor : ts.color);
+
   // ---- pick candidate elements ----
   const owners = new Set();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -331,8 +362,11 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
     if (!text) text = norm(el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder'));
     if (kind !== 'image' && kind !== 'control' && !text && kind !== 'action') return;
 
-    const fs = px(cs.fontSize);
-    const lh = cs.lineHeight === 'normal' ? Math.round(fs * 1.2 * 100) / 100 : px(cs.lineHeight);
+    // text styles from the element the text is drawn with; box styles stay on el
+    const drawn = kind === 'image' || kind === 'control' ? el : drawnBy(el);
+    const ts = drawn === el ? cs : getComputedStyle(drawn);
+    const fs = px(ts.fontSize);
+    const lh = cs.lineHeight === 'normal' ? Math.round(px(cs.fontSize) * 1.2 * 100) / 100 : px(cs.lineHeight);
     const bg = effectiveBg(el);
     const rec = {
       i: index,
@@ -358,19 +392,21 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
         return false;
       })(),
       s: {
-        fontFamily: (cs.fontFamily.split(',')[0] || '').replace(/["']/g, '').trim(),
-        fontStack: cs.fontFamily,
+        fontFamily: (ts.fontFamily.split(',')[0] || '').replace(/["']/g, '').trim(),
+        fontStack: ts.fontFamily,
         fontSize: fs,
-        fontWeight: parseInt(cs.fontWeight, 10) || 400,
+        fontWeight: parseInt(ts.fontWeight, 10) || 400,
         // may the browser fake a bold when the font has no bold face? ('none' = no)
-        synthWeight: cs.fontSynthesisWeight || (/weight/.test(cs.fontSynthesis || 'weight') ? 'auto' : 'none'),
-        fontStyle: cs.fontStyle,
+        synthWeight: ts.fontSynthesisWeight || (/weight/.test(ts.fontSynthesis || 'weight') ? 'auto' : 'none'),
+        fontStyle: ts.fontStyle,
         lineHeight: lh,
-        letterSpacing: cs.letterSpacing === 'normal' ? 0 : px(cs.letterSpacing),
-        textTransform: cs.textTransform,
+        letterSpacing: ts.letterSpacing === 'normal' ? 0 : px(ts.letterSpacing),
+        textTransform: ts.textTransform,
         textAlign: cs.textAlign,
-        textDecoration: cs.textDecorationLine,
-        color: cs.color,
+        textDecoration: ts.textDecorationLine,
+        color: inkOf(ts),
+        // where a text colour or font fix has to go when an inline element draws the text
+        drawnSelector: drawn === el ? null : selectorOf(drawn),
         bg: bg.color,
         bgSelector: bg.el === document.body ? 'body' : selectorOf(bg.el),
         bgPath: pathOf(bg.el),
