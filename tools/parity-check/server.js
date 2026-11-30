@@ -40,7 +40,7 @@ const jobs = new Map();
  * `parallel` limit are running: 1 for a single comparison, so it runs alone;
  * PARALLEL for a batch.
  */
-const PARALLEL = 5; // pages at a time in a batch
+const PARALLEL = 2; // pages at a time in a batch; more trips the preview host rate limit (429)
 const waiting = [];
 let active = 0;
 
