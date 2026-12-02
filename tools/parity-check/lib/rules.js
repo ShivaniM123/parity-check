@@ -291,13 +291,115 @@ export function analyzeWidth({
       };
       // and confirm on the screenshots: same glyphs drawn bolder cover more of their box
       const looksSameWeight = () => {
-        const box = (e) => (e.ink ? { x: e.rect.x, y: e.ink.y, w: e.rect.w, h: e.ink.h } : e.rect);
+        const box = (e) => (e.ink ? { x: e.ink.w != null ? e.ink.x : e.rect.x, y: e.ink.y, w: e.ink.w != null ? e.ink.w : e.rect.w, h: e.ink.h } : e.rect);
         const io = inkCoverage(diff?.shots?.o, box(o));
         const im = inkCoverage(diff?.shots?.m, box(m));
         if (io == null || im == null || !io || !im || textKey(o.text) !== textKey(m.text)) return false;
         const heavier = drawnWeight(m, mig) > drawnWeight(o, orig) ? im / io : io / im;
         return heavier < 1.12; // bolder by 100+ adds well over 12% ink
       };
+      // the same weight number can be drawn two ways: faked from the regular face (no face
+      // declared for that weight) or taken from a face declared for it, e.g. a regular file
+      // declared for "400 700", which then draws 700 without any bolding
+      const faceWeights = (f) => String(f.weight).split(/\s+/).map((v) => (v === 'bold' ? 700 : (parseInt(v, 10) || 400)));
+      const boldBy = (e, page) => {
+        if (e.s.fontWeight < 600) return 'none';
+        const fam = (e.s.fontFamily || '').toLowerCase();
+        const faces = (page.fonts || []).filter((f) => f.status === 'loaded' && f.family.toLowerCase() === fam);
+        if (!faces.length) return 'unknown';
+        const covers = faces.some((f) => {
+          const ws = faceWeights(f);
+          return ws.length > 1 ? e.s.fontWeight >= ws[0] && e.s.fontWeight <= ws[1] : ws[0] >= 600;
+        });
+        if (covers) return 'face';
+        return e.s.synthWeight !== 'none' ? 'faked' : 'none';
+      };
+      const bo = boldBy(o, orig);
+      const bm = boldBy(m, mig);
+      const inkRatio = () => {
+        const box = (e) => (e.ink ? { x: e.ink.w != null ? e.ink.x : e.rect.x, y: e.ink.y, w: e.ink.w != null ? e.ink.w : e.rect.w, h: e.ink.h } : e.rect);
+        const io = inkCoverage(diff?.shots?.o, box(o));
+        const im = inkCoverage(diff?.shots?.m, box(m));
+        return io && im ? im / io : null;
+      };
+      // ink is only comparable for the same text set the same way (same number of lines)
+      const buildDiffers = os.fontWeight === ms.fontWeight && os.fontFamily === ms.fontFamily
+        && (o.inkLines || 1) === (m.inkLines || 1)
+        && bo !== bm && ['face', 'faked'].includes(bo) && ['face', 'faked'].includes(bm)
+        && textKey(o.text) === textKey(m.text);
+      const ratio = buildDiffers ? inkRatio() : null;
+      if (ratio && (ratio < 1 / 1.12 || ratio > 1.12)) {
+        const lighter = ratio < 1;
+        const how = (b, page) => (b === 'faked'
+          ? 'bolded by the browser (no bold face declared)'
+          : `drawn from the face declared for ${(page.fonts || []).find((f) => f.family.toLowerCase() === o.s.fontFamily.toLowerCase() && faceWeights(f).length > 1)?.weight || 'that weight'}`);
+        add({
+          ...base,
+          category: 'typography',
+          property: 'font-weight',
+          severity: 'medium',
+          title: `Text looks ${lighter ? 'lighter' : 'bolder'} than the original (both weight ${os.fontWeight})`,
+          detail: `“${short(o.text, 40)}”: “${o.s.fontFamily}” ${os.fontWeight} is ${how(bo, orig)} on the original, ${how(bm, mig)} on the migrated page.`,
+          ov: `${os.fontWeight}, ${bo === 'faked' ? 'faked bold' : 'bold face'}`,
+          mv: `${ms.fontWeight}, ${bm === 'faked' ? 'faked bold' : 'declared face'}`,
+          fix: { file: 'styles/fonts.css', selector: '@font-face', decl: [] },
+        });
+      }
+      // bold words inside the text ("Age:" in "Age: 18+"), confirmed on the screenshots:
+      // bold on one page and drawn regular on the other (lost <strong>, or a bold drawn
+      // from a regular face) covers clearly less ink for the same words
+      const runAsEl = (r, e) => ({ s: { fontWeight: r.w, fontFamily: r.fam, synthWeight: r.synth }, text: r.t, kind: e.kind });
+      (o.runs || []).filter((r) => r.w >= 600 && textKey(r.t).length >= 2).forEach((ro) => {
+        const key = textKey(ro.t);
+        if (!textKey(m.text).includes(key)) return;
+        const rm = (m.runs || []).find((r) => textKey(r.t) === key);
+        // no run of its own on the migrated page: drawn in the text's own weight, at the
+        // same place in the line; locate it by the original run's offset in the line
+        const mBox = rm ? rm.r : null;
+        if (!mBox) {
+          if (drawnWeight(m, mig) >= 600) return;
+          add({
+            ...base,
+            category: 'typography',
+            property: 'font-weight',
+            severity: 'medium',
+            groupBy: `runlost|${m.block}|${ro.w}`,
+            title: 'Bold words inside text are not bold on the migrated page',
+            detail: `“${short(ro.t, 30)}” in “${short(o.text, 40)}” is weight ${ro.w} on the original, ${ms.fontWeight} on the migrated page.`,
+            ov: String(ro.w),
+            mv: String(ms.fontWeight),
+            fix: { file, selector: `${m.selector} strong`, decl: [] },
+          });
+          return;
+        }
+        const io = inkCoverage(diff?.shots?.o, ro.r);
+        const im = inkCoverage(diff?.shots?.m, mBox);
+        if (!io || !im) return;
+        const r = im / io;
+        const lighter = r < 1 / 1.12;
+        if (!lighter && r <= 1.12) return;
+        const bro = boldBy(runAsEl(ro, o), orig);
+        const brm = boldBy(runAsEl(rm, m), mig);
+        const why = rm.w !== ro.w
+          ? `weight ${rm.w}, original ${ro.w}`
+          : `both weight ${ro.w}; ${bro === 'faked' ? 'bolded by the browser' : 'bold face'} on the original, ${brm === 'faked' ? 'bolded by the browser' : `drawn from the “${rm.fam}” face declared for that weight`} on the migrated page`;
+        add({
+          ...base,
+          o: { ...base.o, rect: ro.r },
+          m: { ...base.m, rect: rm.r },
+          category: 'typography',
+          property: 'font-weight',
+          severity: 'medium',
+          groupBy: `run|${lighter}|${ro.w}|${rm.w}|${rm.fam}`,
+          title: `Bold words inside text look ${lighter ? 'lighter' : 'bolder'} than the original`,
+          detail: `“${short(ro.t, 30)}”: ${why}.`,
+          ov: `${ro.w}${bro === 'faked' ? ', faked bold' : ''}`,
+          mv: `${rm.w}${brm === 'face' && rm.w === ro.w ? ', declared face' : ''}`,
+          fix: rm.w !== ro.w
+            ? { file, selector: `${m.selector} strong`, decl: [{ prop: 'font-weight', value: String(ro.w) }] }
+            : { file: 'styles/fonts.css', selector: '@font-face', decl: [] },
+        });
+      });
       if (Math.abs(drawnWeight(m, mig) - drawnWeight(o, orig)) >= 100 && !looksSameWeight()) {
         add({
           ...base,
@@ -317,7 +419,7 @@ export function analyzeWidth({
       // drawn bold) that covers the same ink on screen looks the same: not a difference
       const sameTypeface = of.split(/[\s-]+/)[0] === mf.split(/[\s-]+/)[0];
       const sameInk = () => {
-        const box = (e) => (e.ink ? { x: e.rect.x, y: e.ink.y, w: e.rect.w, h: e.ink.h } : e.rect);
+        const box = (e) => (e.ink ? { x: e.ink.w != null ? e.ink.x : e.rect.x, y: e.ink.y, w: e.ink.w != null ? e.ink.w : e.rect.w, h: e.ink.h } : e.rect);
         const io = inkCoverage(diff?.shots?.o, box(o));
         const im = inkCoverage(diff?.shots?.m, box(m));
         return !!io && !!im && Math.max(io, im) / Math.min(io, im) < 1.12;
@@ -357,23 +459,40 @@ export function analyzeWidth({
           fix: { file, selector: m.selector, decl: [{ prop: 'letter-spacing', value: os.letterSpacing ? pxv(os.letterSpacing) : 'normal' }] },
         });
       }
-      // only when it shows: text authored in capitals needs no uppercase transform (the text
-      // read from the page is already as displayed, transform applied)
-      if (os.textTransform !== ms.textTransform && o.text !== m.text) {
+      // casing as drawn: the text read from the page already has its transform applied, and
+      // an all-caps font (or small-caps) draws capitals whatever the text or transform says
+      const shown = (e) => (e.s.capsFont ? e.text.toUpperCase() : e.text).replace(/\s+/g, ' ').trim();
+      const caseOf = (t) => {
+        if (!/\p{Ll}/u.test(t)) return 'capitals';
+        return /\p{Lu}/u.test(t) ? 'mixed case' : 'lowercase';
+      };
+      const so = shown(o);
+      const sm = shown(m);
+      if (caseOf(so) !== caseOf(sm) || (so !== sm && so.toLowerCase() === sm.toLowerCase())) {
+        const want = caseOf(so) === 'capitals' ? 'uppercase' : os.textTransform;
         add({
           ...base,
           category: 'typography',
           property: 'text-transform',
           severity: 'medium',
-          title: `Text transform “${ms.textTransform}” should be “${os.textTransform}”`,
+          title: want !== ms.textTransform
+            ? `Text transform “${ms.textTransform}” should be “${want}”`
+            : `Text shows in ${caseOf(sm)}, original in ${caseOf(so)}`,
           detail: `Casing of “${short(o.text, 40)}” differs.`,
-          ov: os.textTransform,
-          mv: ms.textTransform,
-          fix: { file, selector: m.selector, decl: [{ prop: 'text-transform', value: os.textTransform }] },
+          ov: caseOf(so),
+          mv: caseOf(sm),
+          fix: { file, selector: m.selector, decl: [{ prop: 'text-transform', value: want }] },
         });
       }
       const al = (a) => ALIGN[a] || a;
-      if (al(os.textAlign) !== al(ms.textAlign) && o.lines >= 1 && !['inline', 'inline-block', 'inline-flex'].includes(ms.display)) {
+      // text drawn in the same place on both pages is aligned the same, whatever text-align
+      // says (a button that shrinks to its label looks the same left or centred)
+      // (one line only: the widest of several lines fills the box, the shorter ones show it)
+      const oneLine = (e) => e.ink?.w != null && (e.inkLines || 1) === 1;
+      const sameSpot = oneLine(o) && oneLine(m) && Math.abs(o.ink.x - m.ink.x) <= 8
+        && Math.abs((o.ink.x + o.ink.w / 2) - (m.ink.x + m.ink.w / 2)) <= 8;
+      const alignShows = !sameSpot;
+      if (al(os.textAlign) !== al(ms.textAlign) && alignShows && o.lines >= 1 && !['inline', 'inline-block', 'inline-flex'].includes(ms.display)) {
         add({
           ...base,
           category: 'typography',
@@ -417,17 +536,31 @@ export function analyzeWidth({
       }
       // wrapping: same text spans a different number of lines
       const linesOf = (e) => e.inkLines || e.lines;
-      if (!split && linesOf(o) && linesOf(m) && linesOf(o) !== linesOf(m) && Math.abs(fsDiff) <= 1 && pct(o.rect.w, m.rect.w) > 0.1 && Math.abs(o.rect.w - m.rect.w) > 24) {
+      // the width the text wraps in is the box minus its side padding
+      const textW = (e) => Math.round(e.rect.w - e.s.pl - e.s.pr);
+      const twO = textW(o);
+      const twM = textW(m);
+      if (!split && linesOf(o) && linesOf(m) && linesOf(o) !== linesOf(m) && Math.abs(fsDiff) <= 1 && Math.abs(twO - twM) > 8) {
+        const padDiff = Math.abs((os.pl + os.pr) - (ms.pl + ms.pr)) > 8;
+        const pads = (s) => `padding ${s.pl}px + ${s.pr}px`;
         add({
           ...base,
           category: 'layout',
-          property: 'max-width',
+          property: padDiff ? 'padding' : 'max-width',
           severity: 'low',
           title: `Text wraps to ${linesOf(m)} line${linesOf(m) > 1 ? 's' : ''}, original ${linesOf(o)}`,
-          detail: `Text box is ${m.rect.w}px wide vs ${o.rect.w}px in the original.`,
-          ov: `${o.rect.w}px`,
-          mv: `${m.rect.w}px`,
-          fix: { file, selector: m.selector, decl: [{ prop: 'max-width', value: `${o.rect.w}px` }] },
+          detail: padDiff
+            ? `Text has ${twM}px to wrap in (box ${m.rect.w}px, ${pads(ms)}) vs ${twO}px in the original (box ${o.rect.w}px, ${pads(os)}).`
+            : `Text box is ${m.rect.w}px wide vs ${o.rect.w}px in the original.`,
+          ov: `${twO}px`,
+          mv: `${twM}px`,
+          fix: {
+            file,
+            selector: m.selector,
+            decl: padDiff
+              ? [{ prop: 'padding-inline', value: os.pl === os.pr ? `${os.pl}px` : `${os.pl}px ${os.pr}px` }]
+              : [{ prop: 'max-width', value: `${o.rect.w}px` }],
+          },
         });
       }
     }
@@ -466,7 +599,13 @@ export function analyzeWidth({
     if (o.kind === 'action' && m.kind === 'action' && (os.ownBg || os.borderW || ms.ownBg || ms.borderW)) {
       const d = [];
       const notes = [];
-      if (colorDistance(os.ownBg || 'rgba(0,0,0,0)', ms.ownBg || 'rgba(0,0,0,0)') > 18) {
+      // the colour drawn behind the label: a black button on a black section looks the same
+      // as a transparent one there
+      const behind = (s) => s.ownBg || (s.bg && s.bg !== 'image' ? s.bg : null);
+      const bgShows = behind(os) && behind(ms)
+        ? colorDistance(behind(os), behind(ms)) > 18
+        : colorDistance(os.ownBg || 'rgba(0,0,0,0)', ms.ownBg || 'rgba(0,0,0,0)') > 18;
+      if (bgShows) {
         d.push(os.ownBg ? decl('background-color', toHex(os.ownBg), 'color', os.ownBg) : { prop: 'background-color', value: 'transparent' });
         notes.push(`background ${ms.ownBg ? toHex(ms.ownBg) : 'none'} → ${os.ownBg ? toHex(os.ownBg) : 'none'}`);
       }
@@ -475,7 +614,14 @@ export function analyzeWidth({
         notes.push(`radius ${pxv(ms.radius)} → ${pxv(os.radius)}`);
       }
       const pads = ['pt', 'pr', 'pb', 'pl'].map((k) => os[k]);
-      if (['pt', 'pr', 'pb', 'pl'].some((k) => Math.abs(os[k] - ms[k]) > 3)) {
+      // padding only shows when it changes the button's size or where the label sits in it
+      // (a fixed height with no padding looks the same as padding around the label)
+      const labelAt = (e) => (e.ink?.w != null ? { l: e.ink.x - e.rect.x, t: e.ink.y - e.rect.y } : null);
+      const lo = labelAt(o);
+      const lm = labelAt(m);
+      const looksSame = lo && lm && Math.abs(o.rect.w - m.rect.w) <= 3 && Math.abs(o.rect.h - m.rect.h) <= 3
+        && Math.abs(lo.l - lm.l) <= 3 && Math.abs(lo.t - lm.t) <= 3;
+      if (!looksSame && ['pt', 'pr', 'pb', 'pl'].some((k) => Math.abs(os[k] - ms[k]) > 3)) {
         d.push({ prop: 'padding', value: boxShorthand(pads) });
         notes.push(`padding ${['pt', 'pr', 'pb', 'pl'].map((k) => ms[k]).join('/')} → ${pads.join('/')}`);
       }
@@ -483,13 +629,26 @@ export function analyzeWidth({
         d.push({ prop: 'border', value: os.borderW ? `${pxv(os.borderW)} ${os.borderS} ${toHex(os.borderC)}` : 'none' });
         notes.push('border differs');
       }
+      // the drawn size: a min-width/width (or a full-width button) shows even with the same padding
+      const dw = m.rect.w - o.rect.w;
+      const dh = m.rect.h - o.rect.h;
+      const wideOff = Math.abs(dw) > 12 && pct(o.rect.w, m.rect.w) > 0.1;
+      const tallOff = Math.abs(dh) > 6 && pct(o.rect.h, m.rect.h) > 0.1;
+      if (wideOff || tallOff) {
+        const padsDiffer = d.some((x) => x.prop === 'padding');
+        if (wideOff && !padsDiffer) d.push({ prop: 'min-width', value: 'auto', comment: `${o.rect.w}px wide on the original` });
+        if (tallOff && !padsDiffer) d.push({ prop: 'min-height', value: 'auto', comment: `${o.rect.h}px tall on the original` });
+        notes.unshift(`size ${m.rect.w}×${m.rect.h} → ${o.rect.w}×${o.rect.h}`);
+      }
       if (d.length) {
         add({
           ...base,
           category: 'component',
           property: 'button',
           severity: d.length >= 2 ? 'high' : 'medium',
-          title: `Button “${short(o.text, 30)}” styled differently`,
+          title: notes.length === 1 && notes[0].startsWith('size')
+            ? `Button “${short(o.text, 30)}” is ${m.rect.w}×${m.rect.h}, original ${o.rect.w}×${o.rect.h}`
+            : `Button “${short(o.text, 30)}” styled differently`,
           detail: notes.join('; '),
           ov: `${o.rect.w}×${o.rect.h}`,
           mv: `${m.rect.w}×${m.rect.h}`,
@@ -570,6 +729,7 @@ export function analyzeWidth({
   });
 
   // ---------- visibility at this breakpoint ----------
+  const altShown = new Set(); // original copies shown instead of a hidden one (reported as changed text)
   match.matched.filter((p) => !p.o.embed && !p.m.embed && !strayPairs.has(p)).forEach(({ o, m }) => {
     if (o.visible && !m.visible) {
       add({
@@ -585,6 +745,28 @@ export function analyzeWidth({
         fix: { file: fileFor(m, isEds), selector: m.selector, decl: [{ prop: 'display', value: o.s.display === 'none' ? 'block' : o.s.display }] },
       });
     } else if (!o.visible && m.visible) {
+      // the original shows another copy in that spot at this width (a shorter mobile label):
+      // one difference, the text, not "shown here" plus "missing there"
+      const alt = match.missing.find((e) => e.visible && !altShown.has(e.i) && textual(e) === textual(m)
+        && overlapX(e.rect, m.rect) && Math.abs(match.ymap(e.rect.y) - m.rect.y) < Math.max(60, m.rect.h));
+      if (alt) {
+        altShown.add(alt.i);
+        add({
+          o: ref(alt),
+          m: ref(m),
+          category: 'content',
+          property: 'changed',
+          severity: 'medium',
+          title: `Text “${short(m.text, 40)}” where the original shows “${short(alt.text, 40)}”`,
+          detail: `At ${width}px the original shows a different version of this text (its “${short(o.text, 30)}” copy is hidden at this width).`,
+          ov: short(alt.text, 60),
+          mv: short(m.text, 60),
+          fix: {
+            file: null, selector: null, decl: [], note: 'The original swaps this text per width; author the same version for this width, or hide one copy with CSS.',
+          },
+        });
+        return;
+      }
       add({
         o: { ...ref(o), rect: null },
         m: ref(m),
@@ -696,6 +878,16 @@ export function analyzeWidth({
     // content missing (or added) in between explains the gap: reported as content
     const between = (list, top, bottom) => list.some((e) => e.rect.y < bottom && e.rect.y + e.rect.h > top);
     if (between(match.missing, ao.y + ao.h, bo.y) || between(match.extra, am.y + am.h, bm.y)) return;
+    // only a gap between neighbours: not across other text drawn in between (a paragraph
+    // built as one <p> on one page and two on the other), and not the line flow of a link
+    // inside a paragraph
+    const drawnBetween = (els, a, c) => els.some((e) => e.visible && e !== a && e !== c && (textual(e) || e.kind === 'image')
+      && overlapX(e.rect, c.rect) && !contains(e.rect, a.rect) && !contains(e.rect, c.rect)
+      && inkOf(e).y >= inkOf(a).y + inkOf(a).h - 2 && inkOf(e).y + inkOf(e).h <= inkOf(c).y + 2);
+    const inParagraph = (els, c) => els.some((e) => e.visible && e !== c && textual(e) && e.kind !== 'action'
+      && contains(e.rect, c.rect) && e.rect.h > c.rect.h + 4);
+    if (drawnBetween(orig.elements, above.o, b.o) || drawnBetween(mig.elements, above.m, b.m)
+      || inParagraph(orig.elements, b.o) || inParagraph(mig.elements, b.m)) return;
     const delta = go - gm;
     if (Math.abs(delta) > Math.max(8, go * 0.3)) {
       // the gap is made of A's margin-bottom, B's margin-top and the padding of any
@@ -821,8 +1013,86 @@ export function analyzeWidth({
   });
 
   // ---------- content container width ----------
+  // judged on where the text is drawn: a centred heading in a wider box is drawn in the
+  // same place, and it is only "the page column" when most of the content really moved
+  const inkBox = (e) => (e.ink?.w != null ? { ...e.rect, x: e.ink.x, w: e.ink.w } : e.rect);
   const mainPairs = geomPairs.filter(({ o, m }) => o.region === 'main' && m.region === 'main' && textual(o) && o.rect.w < width * 0.98);
-  if (mainPairs.length >= 5) {
+  const movedX = (p) => Math.abs(inkBox(p.m).x - inkBox(p.o).x) > 8
+    || Math.abs((inkBox(p.m).x + inkBox(p.m).w) - (inkBox(p.o).x + inkBox(p.o).w)) > 8;
+  const movedPairs = mainPairs.filter(movedX);
+  if (mainPairs.length >= 5 && movedPairs.length < mainPairs.length * 0.5) {
+    // part of the page moved: report the blocks whose content is placed differently
+    // per block instance (a page can have two "cards" blocks): its outermost element
+    const byBlock = new Map();
+    const reportedBlocks = new Set();
+    const rootOf = (e) => ((e.anc || []).filter((a) => a.b === e.block).pop() || {}).p;
+    mainPairs.forEach((p) => {
+      if (!p.m.block) return;
+      const root = (p.m.anc || []).filter((a) => a.b === p.m.block).pop();
+      const k = root ? root.p : p.m.block;
+      if (!byBlock.has(k)) byBlock.set(k, { all: [], moved: [], block: p.m.block, sel: root?.s });
+      byBlock.get(k).all.push(p);
+      if (movedX(p)) byBlock.get(k).moved.push(p);
+    });
+    byBlock.forEach(({
+      all, moved: mv, block, sel,
+    }, rootPath) => {
+      if (mv.length < 3 || mv.length < all.length * 0.6) return;
+      reportedBlocks.add(rootPath);
+      const ou = unionRect(mv.map((p) => inkBox(p.o)));
+      const mu = unionRect(mv.map((p) => inkBox(p.m)));
+      let how = 'Shifted';
+      if (mu.w > ou.w + 8) how = 'Wider';
+      else if (mu.w < ou.w - 8) how = 'Narrower';
+      add({
+        o: { ...ref(mv[0].o), rect: unionRect(mv.map((p) => p.o.rect)) },
+        m: { ...ref(mv[0].m), selector: sel || mv[0].m.selector, rect: unionRect(mv.map((p) => p.m.rect)) },
+        category: 'layout',
+        property: 'block-width',
+        severity: 'medium',
+        title: `“${block}” content spans x=${Math.round(mu.x)}–${Math.round(mu.x + mu.w)}, original ${Math.round(ou.x)}–${Math.round(ou.x + ou.w)}`,
+        detail: `${how} than the original (${mv.length} of ${all.length} texts in the block move). The rest of the page lines up.`,
+        ov: `${Math.round(ou.x)} → ${Math.round(ou.x + ou.w)}`,
+        mv: `${Math.round(mu.x)} → ${Math.round(mu.x + mu.w)}`,
+        fix: { file: fileFor(mv[0].m, isEds), selector: sel || null, decl: [] },
+      });
+      // text inside it wrapping differently follows from the block's width: part of this issue
+      let rewrapped = 0;
+      for (let k = findings.length - 1; k >= 0; k -= 1) {
+        const f = findings[k];
+        if (f.title?.startsWith('Text wraps') && (f.m?.path || '').startsWith(`${rootPath}/`)) {
+          findings.splice(k, 1);
+          rewrapped += 1;
+        }
+      }
+      if (rewrapped) findings[findings.length - 1].detail += ` ${rewrapped} text${rewrapped > 1 ? 's' : ''} in it wrap${rewrapped > 1 ? '' : 's'} differently as a result.`;
+    });
+
+    // single texts drawn somewhere else while the page around them lines up: a number
+    // centred in a full-width box on one page, left in a box that shrinks to it on the other
+    const inGrid = (r) => findings.some((f) => f.property === 'columns' && f.m?.rect && contains(f.m.rect, r));
+    mainPairs.filter((p) => p.inOrder !== false && !reportedBlocks.has(rootOf(p.m)) && !inGrid(p.m.rect)).forEach((p) => {
+      const a = inkBox(p.o);
+      const b = inkBox(p.m);
+      const dl = b.x - a.x;
+      const dc = (b.x + b.w / 2) - (a.x + a.w / 2);
+      if (Math.abs(dl) <= 24 || Math.abs(dc) <= 24) return;
+      add({
+        o: { ...ref(p.o), rect: a },
+        m: { ...ref(p.m), rect: b },
+        category: 'layout',
+        property: 'position',
+        severity: 'medium',
+        groupBy: `placed|${rootOf(p.m) || p.m.selector}|${Math.round(dc / 20)}`,
+        title: `“${short(p.o.text, 30)}” is drawn at x=${Math.round(b.x)}, original x=${Math.round(a.x)}`,
+        detail: `${Math.abs(Math.round(dc))}px further ${dc > 0 ? 'right' : 'left'}. Original: ${ALIGN[p.o.s.textAlign] || p.o.s.textAlign} in a ${p.o.rect.w}px box at x=${p.o.rect.x}; migrated: ${ALIGN[p.m.s.textAlign] || p.m.s.textAlign} in a ${p.m.rect.w}px box at x=${p.m.rect.x}.`,
+        ov: `x=${Math.round(a.x)}`,
+        mv: `x=${Math.round(b.x)}`,
+        fix: { file: fileFor(p.m, isEds), selector: p.m.selector, decl: [] },
+      });
+    });
+  }
+  if (mainPairs.length >= 5 && movedPairs.length >= mainPairs.length * 0.5) {
     const lo = percentile(mainPairs.map((p) => p.o.rect.x), 0.1);
     const ro = percentile(mainPairs.map((p) => p.o.rect.x + p.o.rect.w), 0.9);
     const lm = percentile(mainPairs.map((p) => p.m.rect.x), 0.1);
@@ -880,7 +1150,7 @@ export function analyzeWidth({
   const consentNotes = (mig.elements || []).filter((e) => e.visible && e.region === 'main' && CONSENT.test(e.text || ''));
   const consentIds = new Set(consentNotes.map((e) => e.i));
   const shownO = match.matched.filter((p) => p.o.visible && p.m.visible).map((p) => p.o);
-  const missingGroups = groupRegions(match.missing.filter((e) => !e.embed && !iconOnly(e)).filter((e) => e.text || e.kind === 'image'), shownO);
+  const missingGroups = groupRegions(match.missing.filter((e) => !e.embed && !iconOnly(e) && !altShown.has(e.i)).filter((e) => e.text || e.kind === 'image'), shownO);
   // form fields count too: a sign-up form is mostly inputs and checkboxes
   const extraGroups = groupRegions([...match.extra, ...[...strayPairs].map((p) => p.m)]
     .filter((e) => !e.embed && !iconOnly(e) && !consentIds.has(e.i) && !consentNotes.some((c) => contains(c.rect, e.rect)))

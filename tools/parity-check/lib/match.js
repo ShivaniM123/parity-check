@@ -238,10 +238,38 @@ export function matchElements(orig, mig, { origHeight, migHeight }) {
     take(o, cands[0]);
   });
 
+  const absorbedO = new Set();
+  const absorbedM = new Set();
+  // list bullets: an unlabelled bullet-sized <img> just left of a text's first line on one
+  // page, a CSS marker (list-style, ::before icon) on the matched text on the other. The
+  // bullet is there on both pages, only built differently.
+  const bulletOf = (img, texts) => {
+    const { rect: b } = img;
+    if (labelOf(img) || b.w > 40 || b.h > 40 || b.w < 4 || b.h < 4) return null;
+    const cy = b.y + b.h / 2;
+    return texts.find(({ t }) => {
+      const gap = t.rect.x - (b.x + b.w);
+      const line = Math.max(t.s?.lineHeight || 0, b.h);
+      return gap >= -2 && gap <= 40 && cy >= t.rect.y - 4 && cy <= t.rect.y + line + 4;
+    });
+  };
+  const absorbBullets = () => {
+    const shown = [...pairs.entries()].map(([oi, m]) => ({ o: orig[oi], m }))
+      .filter((p) => p.o.visible && p.m.visible && p.o.kind !== 'image' && p.m.kind !== 'image');
+    const oSide = shown.map((p) => ({ t: p.o, other: p.m }));
+    const mSide = shown.map((p) => ({ t: p.m, other: p.o }));
+    orig.filter((o) => o.kind === 'image' && o.visible && !pairs.has(o.i) && !absorbedO.has(o.i))
+      .forEach((o) => { if (bulletOf(o, oSide)?.other.marker) absorbedO.add(o.i); });
+    mig.filter((m) => m.kind === 'image' && m.visible && !used.has(m.i) && !absorbedM.has(m.i))
+      .forEach((m) => { if (bulletOf(m, mSide)?.other.marker) absorbedM.add(m.i); });
+  };
+  // bullets first: a check-mark <img> must not take the place of an icon
+  absorbBullets();
+
   // pass 4: images and controls by alt/aspect/position
   ['image', 'control'].forEach((kind) => {
-    const oi = orig.filter((e) => e.kind === kind && e.visible);
-    const mi = mig.filter((e) => e.kind === kind && e.visible);
+    const oi = orig.filter((e) => e.kind === kind && e.visible && !absorbedO.has(e.i));
+    const mi = mig.filter((e) => e.kind === kind && e.visible && !absorbedM.has(e.i));
     const cand = [];
     oi.forEach((o) => {
       mi.forEach((m) => {
@@ -274,8 +302,6 @@ export function matchElements(orig, mig, { origHeight, migHeight }) {
 
   // an element wrapped around (or inside) a matched one with the same label is that same
   // control: the svg inside a "Share via Twitter" link, or the link around a matched icon
-  const absorbedO = new Set();
-  const absorbedM = new Set();
   const inside = (a, b) => a.x >= b.x - 2 && a.y >= b.y - 2 && a.x + a.w <= b.x + b.w + 2 && a.y + a.h <= b.y + b.h + 2;
   const absorbNested = () => {
     const matchedO = orig.filter((o) => pairs.has(o.i));
@@ -350,6 +376,8 @@ export function matchElements(orig, mig, { origHeight, migHeight }) {
     .forEach((o) => { if (contains(mig, textKey(o.text))) absorbedO.add(o.i); });
   mig.filter((m) => m.visible && !used.has(m.i) && !absorbedM.has(m.i) && textKey(m.text).length >= 15)
     .forEach((m) => { if (contains(orig, textKey(m.text))) absorbedM.add(m.i); });
+
+  absorbBullets();
 
   const matched = [...pairs.entries()].map(([oi, m]) => ({
     o: orig[oi], m, icon: icons.has(oi), split: split.has(oi),

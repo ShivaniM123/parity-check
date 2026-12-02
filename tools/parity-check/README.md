@@ -21,7 +21,10 @@ Parity Check loads both pages in a headless browser at each breakpoint you choos
 * Missing, extra or changed content. Wording issues name the exact words, e.g. *"hosts" → "host"; extra "2" at the end*.
 * Columns per row, spacing, font family, size, weight, line height, letter spacing, casing and alignment, text and background colour, buttons, image size and crop.
 * Elements hidden or shown per width, social embeds, failed fonts and requests, and breakpoints that differ between the two pages.
-* Content is matched by what it says, not by where it sits, so moved sections and elements built differently aren't reported as missing.
+* Checks judge what is drawn, not how the markup is built. Casing counts all-caps fonts, alignment and position use where the text sits on screen, and boldness is confirmed on the screenshots. That includes bold words inside a sentence, and a bold the original's browser fakes that the migrated font declaration draws regular.
+* Buttons are compared as the box that is drawn, even when the label sits in its own span inside the link. Size, the colour behind the label, border and radius are checked. Padding is reported only when it changes the size or where the label sits.
+* A block whose content is wider or shifted is reported once, for that block, with the lines that wrap differently because of it. A page-wide column issue is reported only when most content moves.
+* Content is matched by what it says, not by where it sits, so moved sections and elements built differently aren't reported as missing. List bullets that are images on one page and drawn by CSS on the other count as the same bullets.
 
 **4. Results and review**
 * A **Comparison complete** card with the parity score (0–100, higher is closer) and High / Medium / Low counts. For several pages it shows the selected page, with all pages listed below.

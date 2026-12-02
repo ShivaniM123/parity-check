@@ -81,6 +81,21 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
     return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
   };
   const isTransparent = (c) => !c || c === 'transparent' || /rgba\(.*,\s*0\)$/.test(c);
+  // does this font draw lowercase letters as capitals (an all-caps display face, or
+  // small-caps)? Then the text shows in capitals whatever its text-transform says.
+  const capsCache = new Map();
+  const ctx2d = document.createElement('canvas').getContext('2d');
+  const capsFont = (ts) => {
+    if (/small-caps|all-small-caps|petite-caps|unicase|titling-caps/.test(ts.fontVariantCaps || '')) return true;
+    const key = `${ts.fontStyle} ${ts.fontWeight} ${ts.fontFamily}`;
+    if (!capsCache.has(key)) {
+      ctx2d.font = `${ts.fontStyle} ${ts.fontWeight} 40px ${ts.fontFamily}`;
+      const lower = ctx2d.measureText('abcdefghijklmnopqrstuvwxyz').width;
+      const upper = ctx2d.measureText('ABCDEFGHIJKLMNOPQRSTUVWXYZ').width;
+      capsCache.set(key, upper > 0 && Math.abs(lower - upper) / upper < 0.02);
+    }
+    return capsCache.get(key);
+  };
 
   const SEMANTIC = {
     H1: 'heading',
@@ -323,6 +338,18 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
     }
     node = walker.nextNode();
   }
+  // a label wrapped in its own block inside a button (<a><span><span>Learn More</span></span></a>)
+  // is that button: the button's box is what is drawn and compared, with the label's text styles
+  const labelOfAction = new Map(); // button -> the element its label is drawn with
+  [...owners].forEach((el) => {
+    if (kindOf(el)) return; // headings/paragraphs inside a link stay what they are
+    const act = el.parentElement && el.parentElement.closest('a[href], button, [role="button"]');
+    if (act && act !== document.body && norm(act.innerText) === norm(el.innerText)) {
+      owners.delete(el);
+      owners.add(act);
+      labelOfAction.set(act, el);
+    }
+  });
   // actions without text (icon links/buttons)
   document.querySelectorAll('a[aria-label], button[aria-label], a:has(img), a:has(svg), button:has(svg)').forEach((el) => owners.add(el));
   // images, media, form controls, large background images
@@ -363,7 +390,7 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
     if (kind !== 'image' && kind !== 'control' && !text && kind !== 'action') return;
 
     // text styles from the element the text is drawn with; box styles stay on el
-    const drawn = kind === 'image' || kind === 'control' ? el : drawnBy(el);
+    const drawn = kind === 'image' || kind === 'control' ? el : drawnBy(labelOfAction.get(el) || el);
     const ts = drawn === el ? cs : getComputedStyle(drawn);
     const fs = px(ts.fontSize);
     const lh = cs.lineHeight === 'normal' ? Math.round(px(cs.fontSize) * 1.2 * 100) / 100 : px(cs.lineHeight);
@@ -402,6 +429,7 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
         lineHeight: lh,
         letterSpacing: ts.letterSpacing === 'normal' ? 0 : px(ts.letterSpacing),
         textTransform: ts.textTransform,
+        capsFont: kind !== 'image' && kind !== 'control' ? capsFont(ts) : false,
         textAlign: cs.textAlign,
         textDecoration: ts.textDecorationLine,
         color: inkOf(ts),
@@ -450,6 +478,51 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
       rec.label = norm(rec.alt || (owner && (owner.getAttribute('aria-label') || owner.getAttribute('title') || owner.innerText)) || '').slice(0, 120);
     }
     if (visible) rec.anc = ancestorsOf(el);
+    // bold/italic words inside the text ("Age:" in "Age: 18+"): styled on their own, so
+    // they are compared on their own
+    if (visible && kind !== 'image' && kind !== 'control') {
+      const runs = [];
+      el.querySelectorAll('b, strong, em, i, span, a, mark').forEach((x) => {
+        if (runs.length >= 6 || x === drawn) return;
+        const xs = getComputedStyle(x);
+        if (!['inline', 'contents'].includes(xs.display)) return;
+        const t = norm(x.innerText || x.textContent);
+        if (t.length < 2 || t.length > 120) return;
+        const w = parseInt(xs.fontWeight, 10) || 400;
+        if (w === (parseInt(ts.fontWeight, 10) || 400) && xs.fontStyle === ts.fontStyle) return;
+        const xr = x.getBoundingClientRect();
+        if (!xr.width || !xr.height) return;
+        runs.push({
+          t: t.slice(0, 60),
+          w,
+          st: xs.fontStyle,
+          fam: (xs.fontFamily.split(',')[0] || '').replace(/["']/g, '').trim(),
+          synth: xs.fontSynthesisWeight || (/weight/.test(xs.fontSynthesis || 'weight') ? 'auto' : 'none'),
+          r: {
+            x: Math.round(xr.left + sx), y: Math.round(xr.top + sy), w: Math.round(xr.width), h: Math.round(xr.height),
+          },
+        });
+      });
+      if (runs.length) rec.runs = runs;
+    }
+    // a bullet drawn by CSS (list marker, or a ::before with an icon) on the text or on the
+    // item that starts with it: the counterpart of a bullet <img> on the other page
+    if (visible && kind !== 'image' && kind !== 'control') {
+      const paints = (ps) => ps.content && ps.content !== 'none' && ps.content !== 'normal' && ps.display !== 'none'
+        && (ps.backgroundImage !== 'none' || !isTransparent(ps.backgroundColor) || (ps.maskImage && ps.maskImage !== 'none')
+          || px(ps.borderTopWidth) > 0 || px(ps.borderLeftWidth) > 0 || /[^\s"']/.test(ps.content.replace(/^["']|["']$/g, '')));
+      const er = el.getBoundingClientRect();
+      let cur = el;
+      for (let k = 0; k < 3 && cur && cur !== document.body; k += 1, cur = cur.parentElement) {
+        const cr = cur.getBoundingClientRect();
+        if (k && (cr.left > er.left + 1 || Math.abs(cr.top - er.top) > 24)) break;
+        const ccs = k ? getComputedStyle(cur) : cs;
+        if ((ccs.display === 'list-item' && (ccs.listStyleType !== 'none' || ccs.listStyleImage !== 'none'))
+          || paints(getComputedStyle(cur, '::before'))
+          // an icon as the item's own background, in the room its left padding leaves
+          || (ccs.backgroundImage.includes('url(') && px(ccs.paddingLeft) >= 12 && cr.height < 200)) { rec.marker = true; break; }
+      }
+    }
     if (visible && kind !== 'image') rec.lines = lh ? Math.max(1, Math.round((r.h - rec.s.pt - rec.s.pb) / lh)) : 1;
     // where the text is drawn (its glyph boxes), whatever the box's padding or line-height:
     // spacing is judged on this, so a taller box around text that sits in the same place
@@ -467,10 +540,14 @@ export function extractPage({ hideSelectors = [], maxElements = 3000 }) {
           }
         }
         if (rects.length) {
-          const { ty } = translateOf(el);
+          const { tx, ty } = translateOf(el);
           const top = Math.min(...rects.map((q) => q.top));
           const bottom = Math.max(...rects.map((q) => q.bottom));
-          rec.ink = { y: Math.round(top + sy - ty), h: Math.round(bottom - top) };
+          const left = Math.min(...rects.map((q) => q.left));
+          const right = Math.max(...rects.map((q) => q.right));
+          rec.ink = {
+            y: Math.round(top + sy - ty), h: Math.round(bottom - top), x: Math.round(left + sx - tx), w: Math.round(right - left),
+          };
           // lines actually drawn: distinct line tops (fragments of one line share a top)
           const tops = [...new Set(rects.map((q) => Math.round(q.top)))].sort((a, b) => a - b);
           rec.inkLines = tops.filter((t, k) => !k || t - tops[k - 1] > Math.max(4, fs * 0.5)).length;
